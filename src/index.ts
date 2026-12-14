@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { CONFIG_DIR_NAME, getAgentDir, parseFrontmatter } from '@earendil-works/pi-coding-agent';
+import { CONFIG_DIR_NAME, VERSION, getAgentDir, parseFrontmatter } from '@earendil-works/pi-coding-agent';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +27,9 @@ export default function smartApproval(pi: ExtensionAPI) {
   let profile: Profile = DEFAULT_PROFILE;
   const stateRoot = join(getAgentDir(), 'smart-approval');
   const configPath = join(stateRoot, 'config.json');
-  const env = (ctx: ExtensionContext): Environment => ({ cwd: ctx.cwd, home: homedir(), agentDir: getAgentDir(), configDir: CONFIG_DIR_NAME, extensionDir: resolve(dirname(fileURLToPath(import.meta.url)), '..'), shellEnv: process.env });
+  const env = (ctx: ExtensionContext, tool?: string): Environment => ({ cwd: ctx.cwd, home: homedir(), agentDir: getAgentDir(), configDir: CONFIG_DIR_NAME, extensionDir: resolve(dirname(fileURLToPath(import.meta.url)), '..'), shellEnv: process.env,
+    codemodeNested: tool === 'codemode' && VERSION === '1.10.0' && pi.getAllTools().find(t => t.name === 'codemode')?.sourceInfo?.path === 'builtin:codemode',
+  });
   function config(ctx: ExtensionContext): Config {
     const global = loadConfig(configPath);
     // Only the two verified Pi discovery locations receive default global write access.
@@ -84,7 +86,7 @@ export default function smartApproval(pi: ExtensionAPI) {
       const currentGeneration = generation;
       const snapshot = stable(loadConfig(configPath));
       const checkGeneration = () => { if (currentGeneration !== generation) throw new Error('Stale approval'); };
-      const result = await approver.decide(call, env(ctx), () => { checkGeneration(); return config(ctx); }, hardOverride, {
+      const result = await approver.decide(call, env(ctx, call.tool), () => { checkGeneration(); return config(ctx); }, hardOverride, {
         interactive: toolDialogs(ctx), session: ctx.sessionManager.getSessionId(), signal: ctx.signal,
         select: (title, actions, signal, timeout) => ctx.ui.select(title, actions, { signal, timeout }),
         pending: r => store!.pending(r),
@@ -98,8 +100,9 @@ export default function smartApproval(pi: ExtensionAPI) {
       if (currentGeneration !== generation || startupError || !store) throw new Error('Stale approval');
       store.audit({ key: result.evaluation.key, tool: /^[a-z_]{1,40}$/.test(call.tool) ? call.tool : 'custom', decision: result.evaluation.decision, reason: result.evaluation.reason, allowed: result.allowed, code: result.code });
       if (!result.allowed) return { block: true as const, reason: JSON.stringify({ extension: 'smart-approval', code: result.code, decision: result.evaluation.decision, reason: result.evaluation.reason, key: result.evaluation.key }) };
-      const last = evaluate(call, config(ctx), env(ctx), hardOverride);
+      const last = evaluate(call, config(ctx), env(ctx, call.tool), hardOverride);
       if (ctx.signal?.aborted || last.technical || last.key !== result.evaluation.key || last.fingerprint !== result.evaluation.fingerprint || last.decision !== result.evaluation.decision) throw new Error('Final revalidation failed');
+      if (result.modelApproval) ctx.ui.notify(`${result.code === 'AUTHORIZED_AUTO_REVIEW' ? 'LLM' : 'Model'} approved ${call.tool}: ${result.modelApproval}`, 'info');
     } catch { return { block: true as const, reason: JSON.stringify({ extension: 'smart-approval', code: 'SECURITY_ENGINE_FAILURE', reason: 'Fail closed: policy, trust, UI, revalidation or storage failure' }) }; }
   }
   function gate(call: Call, ctx: ExtensionContext) {

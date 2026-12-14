@@ -15,7 +15,7 @@ export interface Config {
   shellModelAssist?: boolean;
 }
 // shellEnv: the environment Pi's bash tool inherits. Defaults to process.env when omitted.
-export interface Environment { cwd: string; home: string; agentDir: string; configDir: string; extensionDir: string; shellEnv?: Record<string, string | undefined> }
+export interface Environment { cwd: string; home: string; agentDir: string; configDir: string; extensionDir: string; shellEnv?: Record<string, string | undefined>; codemodeNested?: boolean }
 export interface Call { tool: string; input: Record<string, unknown> }
 export interface Evaluation {
   decision: Decision; reason: string; key: string; resources: string[];

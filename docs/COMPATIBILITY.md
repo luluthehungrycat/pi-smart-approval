@@ -57,7 +57,7 @@ LiquidAI/d1 availability/interface/suitability was **not verified** and no d1-sp
 
 `npm run e2e:rpc` runs a real `pi --mode rpc` process with a temporary `PI_CODING_AGENT_DIR`, an in-process scripted OpenAI-compatible model on `127.0.0.1`, and inert `touch` markers to demonstrate whether a tool ran. Its replies mimic T3 Code's adapter. Setting `T3_BRIDGE` to the path of T3's `pi-t3-mcp-extension.ts` also loads the real bridge extension.
 
-`npm run e2e:tui` runs Pi's TUI in a pseudo-terminal. It tests approvals, profile selection, and a separate LLM review with a scripted local model. On Pi **1.10.0**, the RPC harness passed 20 checks and the TUI harness passed 12 checks.
+`npm run e2e:tui` runs Pi's TUI in a pseudo-terminal. It tests approvals, profile selection, and a separate LLM review with a scripted local model. On Pi **1.10.0**, the RPC harness passed 20 checks and the TUI harness passed 14 checks, including independent approval of nested Codemode calls.
 
 Live verification did **not** include a stock T3 Code Full access thread with a human answering in T3's UI: the extension is not installed in the host Pi. T3 behavior was checked against its shipped adapter and bridge extension source, plus protocol emulation. Stock T3 launches Pi with `--mode rpc` and injects its bridge extension. In Full access (`T3_PI_RUNTIME_MODE=full-access`), the bridge does not prompt, leaving this extension's select as the sole prompt; T3 renders it as a single-select user-input question and returns the answer string. In approval-required/auto modes, the bridge confirm appears as a second prompt. Use Full access with this extension to avoid that double prompt. A reply not among the offered option strings is rejected as `INVALID_APPROVAL_REPLY`.
 

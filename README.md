@@ -21,9 +21,9 @@ Loading during a running session requires Pi's supported reload mechanism; simpl
 - Built-in `read`: auto-allow ordinary files; sensitive resources deny by default.
 - Built-in `write`/`edit`: ordinary files under CWD are writable; outside writes ask.
 - Verified global skills directories `~/.agents/skills` and `${getAgentDir()}/skills` are additional default writable roots. Discovery and write permission are independent.
-- Protected Pi state and this extension's source always require fresh manual approval for mutations.
+- Detected mutations of Pi settings, this extension's source, `AGENTS.md`, or `CLAUDE.md` require fresh manual approval.
 - Routine shell inspection runs without a dialog. Examples include `ls -la && pwd`, `ls | head -n 10`, `cat "README.md"`, `grep -n TODO README.md`, and `find . -name '*.ts'`. Each stage must pass the same safety checks. Sensitive reads such as `cat .env` and `cat ~/.ssh/id_ed25519` never qualify for automatic approval.
-- Git operations, recursive content searches, arbitrary scripts, and shell commands with expansions or redirections still need review or are denied. Git inspection can run helpers set by repository configuration. Other simple commands can offer exact approval for the session or a permanent rule. Approved commands are not sandboxed.
+- Ordinary `git push` always asks for one-time approval. Recognized force and mirror pushes are denied by default. Other Git operations, recursive content searches, arbitrary scripts, and shell commands with expansions or redirections still need review or are denied. Git inspection can run helpers set by repository configuration. Other simple commands can offer exact approval for the session or a permanent rule. Approved commands are not sandboxed.
 - `SMART_DENY` is blocked unless `reviewDeny` is enabled. `HARD_DENY` is a separate veto for narrowly recognized host-volume destruction signatures.
 - Approval dialogs work in Pi's native TUI and RPC mode when the client can answer extension UI requests. Set `PI_SMART_APPROVAL_RPC_DIALOGS=false` to disable RPC dialogs; print/JSON modes and any nonempty `CI` deny calls needing human input. Policy administration commands remain local-TUI-only.
 - `smart: false` disables automatic smart allows, **not enforcement**.
@@ -41,7 +41,7 @@ Open the profile picker in the TUI, run `/smart-approval-mode next` to cycle, or
 | `accept-edits-and-exec` | Also auto-approve checked `mkdir`, `touch`, and non-overwriting `cp -nT` calls. Build scripts and arbitrary Bash still need review. |
 | `manual` | Require fresh approval for each eligible call. Ignore saved allows and do not offer reuse. Default denials still apply. |
 | `auto-approve` | Use deterministic approval first. Send eligible shell mutations to a separate LLM call when `analysis.enabled` is true. Ask a person if review does not authorize the call. |
-| `yolo` (limited) | Skip optional LLM review. Auto-approve checked shell writes and allow shallow `ls` and `stat` outside the workspace. Keep explicit rules, sensitive-path checks, protected configuration, writable scope, and the hard veto. |
+| `yolo` (limited) | Skip optional LLM review. Auto-approve checked shell writes and shallow `ls` and `stat`. In Pi 1.10.0, allow simple built-in Codemode wrappers and check their nested calls separately. |
 
 To enable limited YOLO, run `/smart-approval-mode yolo` in the local TUI. Read the warning and select `Yes, enable limited YOLO`. The default answer is No. The extension exposes no agent tool or RPC command to switch profiles. Run `/smart-approval-mode accept-edits` to return to the default profile.
 
@@ -68,7 +68,7 @@ Show decision, effect/risk, canonical resources, outside-scope status, an exact 
 - Session approval for reusable, fully modeled operations.
 - Always allow an **exact operation** only for eligible non-deny operations within authorized scope; shell rules additionally bind the inherited shell-environment digest.
 
-Protected configuration, outside-scope writes, opaque tools, and explicit `ALWAYS_ASK` never receive reusable approval options. SMART_DENY never offers persistence. Creating an always-allow rule requires a **second explicit confirmation** showing its rule key and scope; after saving, the call is re-evaluated and runs only if that exact saved rule authorizes it. A policy-file change during review rejects the save.
+Protected configuration, detected writes to `AGENTS.md` and `CLAUDE.md`, Git pushes, outside-scope writes, opaque tools, and explicit `ALWAYS_ASK` never receive reusable approval options. SMART_DENY never offers persistence. Creating an always-allow rule requires a **second explicit confirmation** showing its rule key and scope; after saving, the call is re-evaluated and runs only if that exact saved rule authorizes it. A policy-file change during review rejects the save.
 
 ### `/pending-approvals`
 
@@ -102,7 +102,7 @@ Disabled by default. Set `analysis.enabled: true` in `/smart-approval` to use th
 
 Calls use supported `ctx.modelRegistry.complete()` / `classify()` APIs with separate context. No conversation messages, raw arguments, operands, patterns, paths, or source contents are sent. The LLM receives the checked effect and limited operation metadata. It receives no paths, contents, search terms, or conversation history. This deliberately sacrifices classification precision for privacy. Output is strictly validated and cannot override deterministic vetoes. If `shellModelAssist` is enabled, eligible standalone `grep` calls go to optional model review instead of the default deterministic allow. A model can authorize only this tier and only at high confidence. Otherwise it gives advice only. Failures leave the human approval requirement unchanged.
 
-`auto-approve` can review checked `mkdir`, `touch`, and `cp -nT SOURCE DESTINATION` calls. Optional standalone `grep` model review also qualifies when `shellModelAssist` is on. A validated `SMART_ALLOW` must report confidence of at least 0.95. All other replies and failures leave human review in place. The extension rechecks policy and paths after the model returns. Protected writes, explicit ask or deny rules, unverified programs, and calls that fail scope checks never get model approval.
+`auto-approve` can review checked `mkdir`, `touch`, and `cp -nT SOURCE DESTINATION` calls. Optional standalone `grep` model review also qualifies when `shellModelAssist` is on. A validated `SMART_ALLOW` must report confidence of at least 0.95. A notification identifies LLM approval after the extension rechecks policy and paths. If the reviewer forwards a call, the dialog shows its brief reason. If no valid review is available, the dialog says so. Protected writes, explicit ask or deny rules, unverified programs, and calls that fail scope checks never get model approval.
 
 Per-layer call budgets, bounded inputs, 256 output-token LLM limits, timeouts, and an in-memory safe-advice cache constrain usage. `/smart-approval` shows calls, returned tokens, provider-reported catalog cost, and failures. No dollar-accurate spending cap or guaranteed classifier token cap is claimed. Unreported costs/aborted requests may still be billable. No paid calls were made during development.
 

@@ -30,9 +30,10 @@ class Model(BaseHTTPRequestHandler):
             review = {'decision': 'SMART_ALLOW', 'category': 'fixture', 'reasoning': 'Local inert fixture', 'confidence': 0.99, 'resources': [], 'observations': []}
             send({'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': json.dumps(review)}}]})
             send({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]})
-        elif last.get('role') == 'user' and text.startswith('RUN '):
+        elif last.get('role') == 'user' and text.startswith(('RUN ', 'SCRIPT ')):
             seq[0] += 1
-            send({'choices': [{'index': 0, 'delta': {'role': 'assistant', 'tool_calls': [{'index': 0, 'id': f'call_{seq[0]}', 'type': 'function', 'function': {'name': 'bash', 'arguments': json.dumps({'command': text[4:].strip()})}}]}}]})
+            name, args = ('bash', {'command': text[4:].strip()}) if text.startswith('RUN ') else ('codemode', {'code': text[7:].strip()})
+            send({'choices': [{'index': 0, 'delta': {'role': 'assistant', 'tool_calls': [{'index': 0, 'id': f'call_{seq[0]}', 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}]}}]})
             send({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}]})
         else:
             send({'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': 'done'}}]})
@@ -50,7 +51,7 @@ env.update(PI_CODING_AGENT_DIR=agent, PI_OFFLINE='1', TERM='xterm-256color', COL
 pid, master = pty.fork()
 if pid == 0:
     os.chdir(ws)
-    os.execvpe(PI, [PI, '--no-session', '--no-extensions', '--offline', '--model', 'fake/scripted', '-e', os.path.join(REPO, 'src', 'index.ts')], env)
+    os.execvpe(PI, [PI, '--no-session', '--no-extensions', '--offline', '--model', 'fake/scripted', '-e', 'builtin:codemode', '--tools', '+codemode', '-e', os.path.join(REPO, 'src', 'index.ts')], env)
 os.set_blocking(master, False)
 import fcntl, termios, struct
 fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 160, 0, 0))
@@ -132,7 +133,7 @@ try:
     changed = wait_for(r'Approval profile: auto-approve', 10, since)
     ok = ask('touch t8', [], expect_prompt=False)
     safe_input = len(review_inputs) == 1 and 'file-create-or-timestamp-update' in review_inputs[0] and 't8' not in review_inputs[0]
-    check('TUI auto-approve uses a separate, redacted LLM review', changed and ok and marker('t8') and safe_input)
+    check('TUI auto-approve reports a separate, redacted LLM review', changed and ok and marker('t8') and safe_input and 'LLM approved bash: Local inert fixture' in plain())
     since = len(plain())
     type_mode('yolo')
     offered = wait_for(r'No, keep current profile', 10, since)
@@ -145,6 +146,15 @@ try:
     changed = wait_for(r'Approval profile: yolo', 10, since)
     ok = ask('touch t9', [], expect_prompt=False)
     check('TUI limited YOLO defaults to No and enables only on Yes', offered and declined and offered_again and changed and ok and marker('t9') and len(review_inputs) == 1)
+    since = len(plain())
+    type_line('SCRIPT return await tools.bash({command: "touch t10"});')
+    ok = not wait_for(r'Allow once', 6, since)
+    check('TUI limited YOLO skips the literal Codemode wrapper prompt', ok and marker('t10'))
+    since = len(plain())
+    type_line('SCRIPT return await tools.bash({command: "touch t11 > t12"});')
+    nested = wait_for(r'SMART_ASK: bash', 12, since)
+    os.write(master, DOWN); pump(0.3); os.write(master, ENTER); pump(3)
+    check('TUI limited YOLO still gates the nested Bash call', nested and not marker('t11') and not marker('t12'))
 finally:
     try: os.kill(pid, 15)
     except OSError: pass

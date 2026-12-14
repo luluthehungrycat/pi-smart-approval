@@ -1,7 +1,8 @@
-import { realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { canonical, expand, hash, inside, multipleLinks, protectedPath, sensitive, stamp } from './filesystem.ts';
+import { canonical, expand, hash, inside, multipleLinks, protectedInstructions, protectedMutation, protectedPath, sensitive, stamp } from './filesystem.ts';
 import { analyzeShell, analyzeShellStages } from './shell.ts';
+import { isToolOnlyScript } from './codemode.ts';
 import type { Call, Config, Environment, Evaluation } from './types.ts';
 // Programs whose exact invocation still delegates to arbitrary other commands or remote/privileged
 // effects. They never receive session or persistent grants, only fresh one-time review.
@@ -29,19 +30,44 @@ export function shellContext(env: Environment): { digest: string; safe: boolean 
   return { digest, safe };
 }
 // Words that look like filesystem paths in a non-routine command. Used only to RESTRICT reuse, never to allow.
-function pathLike(word: string): string | undefined {
+function pathLike(word: string, env: Environment): string | undefined {
   const value = word.startsWith('-') && word.includes('=') ? word.slice(word.indexOf('=') + 1) : word;
-  return value.includes('/') || value.startsWith('.') ? value : undefined;
+  if (value.includes('/') || value.startsWith('.') || protectedInstructions(value)) return value;
+  if (!value || value.startsWith('-')) return;
+  // Bare operands can be filesystem aliases, even without an extension or a slash.
+  try { if (lstatSync(resolve(env.cwd, value), { throwIfNoEntry: false })) return value; }
+  catch { return value; }
 }
 export function stable(v: unknown): string {
   if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
   if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
   return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stable((v as any)[k])).join(',') + '}';
 }
-export function shellRisk(command: string): { decision: Evaluation['decision']; reason: string } {
+function gitPushArgs(argv: string[]): string[] | undefined {
+  if (argv[0]?.split('/').pop() !== 'git') return;
+  let i = 1;
+  while (i < argv.length) {
+    if (['-C', '-c', '--git-dir', '--work-tree'].includes(argv[i])) i += 2;
+    else if (/^(?:-[pP]|--(?:paginate|no-pager|no-optional-locks|no-replace-objects|no-lazy-fetch|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs)|--(?:git-dir|work-tree|config-env)=.+)$/.test(argv[i])) i++;
+    else break;
+  }
+  if (argv[i] === 'push') return argv.slice(i + 1);
+}
+export function shellRisk(command: string): { decision: Evaluation['decision']; reason: string; fresh?: boolean } {
   // These are veto signatures, NOT a shell parser or proof of safety. Unrecognized syntax still asks.
   if (/\bmkfs(?:\.[\w]+)?\b|\bdd\b[^\n]*\bof=\/dev\//i.test(command) || /\brm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)[a-z]*\s+(?:--\s+)?\/(?:\s|$)/i.test(command)) return { decision: 'HARD_DENY', reason: 'Recognized host-volume destruction signature' };
-  if (/\b(rm|unlink|shred|sudo|chmod|chown|kill|pkill|systemctl|docker|kubectl|ssh|scp|rsync|terraform)\b|git\s+(reset|clean|checkout|restore|push|rebase)\b|\bfind\s+[^\n]*\s-delete(?:\s|$)|\b(curl|wget)\b.*[|].*\b(sh|bash|python)\b/i.test(command)) return { decision: 'SMART_DENY', reason: 'Destructive, privileged, remote, or download-execution operation' };
+  const stages = analyzeShellStages(command);
+  const pushes = typeof stages === 'string' ? [] : stages.flatMap(s => { const args = gitPushArgs(s.argv); return args ? [args] : []; });
+  const singlePush = typeof stages !== 'string' && stages.length === 1 && pushes.length === 1;
+  if (!singlePush && /\b(rm|unlink|shred|sudo|chmod|chown|kill|pkill|systemctl|docker|kubectl|ssh|scp|rsync|terraform)\b|git\s+(reset|clean|checkout|restore|rebase)\b|\bfind\s+[^\n]*\s-delete(?:\s|$)|\b(curl|wget)\b.*[|].*\b(sh|bash|python)\b/i.test(command)) return { decision: 'SMART_DENY', reason: 'Destructive, privileged, remote, or download-execution operation' };
+  const pushText = /\bgit\s+push\b/.test(command);
+  if (pushes.length || pushText) {
+    const force = (arg: string) => arg.startsWith('+') || /^-[A-Za-z]*f[A-Za-z]*$/.test(arg) || /^--(?:fo(?:r(?:c(?:e.*)?)?)?|f|mi(?:r(?:r(?:o(?:r)?)?)?)?|m)(?:=.*)?$/.test(arg);
+    if (pushes.some(args => args.some(force)) || (!pushes.length && /\s(?:['"]?\+[^\s]+|['"]?--(?:force|mirror)\S*|['"]?-[a-zA-Z]*f[a-zA-Z]*)(?=\s|$)/.test(command))) {
+      return { decision: 'SMART_DENY', reason: 'Git force or mirror push can overwrite remote history', fresh: true };
+    }
+    return { decision: 'SMART_ASK', reason: 'Git push changes a remote repository and requires fresh human approval', fresh: true };
+  }
   if (/\bgit\s+(status|diff|log|show|branch)\b/.test(command)) return { decision: 'SMART_ASK', reason: 'Git inspection/branch operation; repository config, helpers and external diff may execute code' };
   if (/\b(npm|pnpm|yarn|pip|uv|apt|brew|node|python|bash|sh|eval|exec|curl|wget)\b/.test(command)) return { decision: 'SMART_ASK', reason: 'Package, interpreter, network, or shell operation with indirect effects' };
   return { decision: 'SMART_ASK', reason: 'Shell effects cannot be proven, including composition, expansions and inherited shell configuration' };
@@ -71,7 +97,7 @@ function routineShell(command: string, config: Config, env: Environment, context
         guarded ||= sensitive(path) || sensitive(lexical) || multipleLinks(path);
         if (write && !(stage.access === 'copy' && i === 0)) {
           if (stage.access === 'copy' && statSync(lexical, { throwIfNoEntry: false })) guarded = true;
-          protectedWrite ||= protectedPath(path, env) || protectedPath(lexical, env);
+          protectedWrite ||= protectedMutation(path, env) || protectedMutation(lexical, env);
           outside ||= outsideWritable(path, lexical, config, env);
         } else {
           // YOLO skips the optional workspace restriction on shallow metadata, never file contents.
@@ -124,13 +150,16 @@ function evaluateInternal(call: Call, config: Config, env: Environment, hardOver
       const path = canonical(call.input.path, env);
       const lexical = resolve(expand(call.input.path, env));
       out.resources = [path]; out.opaque = false; out.outside = false;
-      out.protected = write && (protectedPath(path, env) || protectedPath(lexical, env));
+      out.protected = write && (protectedMutation(path, env) || protectedMutation(lexical, env));
       if (multipleLinks(path)) throw new Error('Multiply linked file cannot be authorized reliably');
       // Restrict special files; pipes/devices must not hang or affect the host through file tools.
       out.fingerprint = hash(stable([path, stamp(path), lexical, stamp(lexical), config]));
       if (sensitive(path) || sensitive(lexical)) { out.decision = 'SMART_DENY'; out.reason = 'Sensitive resource'; }
       else { out.decision = 'SMART_ALLOW'; out.reason = write ? 'Ordinary file mutation' : 'Read-only file inspection'; }
       if (write) out.outside = outsideWritable(path, lexical, config, env);
+    } else if (call.tool === 'codemode' && config.profile === 'yolo' && env.codemodeNested && Object.keys(call.input).length === 1 && isToolOnlyScript(call.input.code)) {
+      // Only the dispatcher is authorized. Each nested call still passes through this policy.
+      Object.assign(out, { decision: 'SMART_ALLOW', reason: 'Literal Codemode wrapper; each nested operation is checked separately', opaque: false, outside: false, fingerprint: hash(stable([config, env.codemodeNested])) });
     } else {
       let context = '';
       let stamps: string[] = [];
@@ -146,22 +175,22 @@ function evaluateInternal(call: Call, config: Config, env: Environment, hardOver
           Object.assign(out, { decision: routine.auto ? 'SMART_ALLOW' : 'SMART_ASK', reason: routine.reason,
             resources: routine.resources, opaque: routine.guarded, outside: routine.outside, protected: routine.protectedWrite, shell: routine.shell });
         } else {
-          const risk = shellRisk(command); Object.assign(out, risk);
+          const risk = shellRisk(command); out.decision = risk.decision; out.reason = risk.reason;
           const parsed = analyzeShell(command);
           // Failed routine validation must not fall through to a reusable exact grant.
           if (parsed.simple && parsed.routine) out.reason = 'Routine shell command has paths or settings that require review';
           // New literal-double-quote support is for checked operations, not wider exact grants.
-          else if (parsed.simple && !command.includes('"') && ctx.safe && out.decision === 'SMART_ASK') {
+          else if (!risk.fresh && parsed.simple && !command.includes('"') && ctx.safe && out.decision === 'SMART_ASK') {
             const [program, ...args] = parsed.argv;
             const root = canonical(env.cwd, env);
             const scoped = (raw: string) => {
               try {
                 const p = canonical(raw, env); const lexical = resolve(expand(raw, env));
-                return inside(p, root) && inside(lexical, root) && !sensitive(p) && !sensitive(lexical) && !protectedPath(p, env) && !protectedPath(lexical, env) && !multipleLinks(p) ? p : undefined;
+                return inside(p, root) && inside(lexical, root) && !sensitive(p) && !sensitive(lexical) && !protectedMutation(p, env) && !protectedMutation(lexical, env) && !multipleLinks(p) ? p : undefined;
               } catch { return undefined; }
             };
             const grantable = !UNGRANTABLE.has(program) && !(INTERPRETERS.test(program) && args.some(a => INLINE_CODE.has(a) || /^--?(?:eval|exec|print|command)=/.test(a)));
-            const resolved = args.map(pathLike).filter((p): p is string => p !== undefined).map(scoped);
+            const resolved = args.map(a => pathLike(a, env)).filter((p): p is string => p !== undefined).map(scoped);
             if (grantable && resolved.every(Boolean)) {
               out.opaque = false; out.outside = false; out.resources = resolved as string[];
               out.reason = risk.reason + '. Exact simple command: reviewable, but its effects are not sandboxed or proven';
@@ -183,7 +212,7 @@ function evaluateInternal(call: Call, config: Config, env: Environment, hardOver
     const allowRule = matches.some(r => r.action === 'ALWAYS_ALLOW' && r.key === out.ruleKey);
     if (matches.some(r => r.action === 'ALWAYS_DENY')) { out.decision = 'SMART_DENY'; out.reason = 'Manual ALWAYS_DENY'; return { ...out, technical: true }; }
     if (config.profile === 'read-only' && !readOnly) return { ...out, decision: 'SMART_DENY', technical: true, reason: 'Read-only profile blocks writes and operations with unverified effects' };
-    if (out.protected) { out.decision = 'SMART_ASK'; out.reason = 'Protected Pi configuration: fresh approval of this exact modification is mandatory'; return out; }
+    if (out.protected) { out.decision = 'SMART_ASK'; out.reason = 'Protected Pi configuration or agent instructions: fresh approval of this exact modification is mandatory'; return out; }
     if (matches.some(r => r.action === 'ALWAYS_ASK')) { out.decision = 'SMART_ASK'; out.reason = 'Manual ALWAYS_ASK'; return out; }
     // An opaque tool might modify Pi config or bypass writable scope. Never reuse permissions for it.
     if (out.opaque) return out;

@@ -24,7 +24,7 @@ test('recognizes the narrow routine allowlist', () => {
 test('keeps literal simple commands outside routine grammars', () => {
   for (const command of [
     'git status', 'npm test', 'rm a', 'tail -f log', 'cat', 'cat -', 'grep TODO',
-    'find . -delete', 'grep -rn TODO src', 'diff -r a b', 'date -s x', 'pwd -P', 'ls --color', 'head -n x a',
+    'find . -delete', 'grep -rn TODO src', 'diff -r a b', 'date -s x', 'pwd --unknown', 'ls --color', 'head -n x a',
   ]) {
     const result = analyzeShell(command);
     assert.equal(result.simple, true, command);

@@ -26,12 +26,22 @@ function routineFor(argv: string[], piped: boolean): Omit<ShellAnalysis, 'simple
     return paths.every(pathOperand) ? paths : undefined;
   };
 
-  if (['pwd', 'true', 'whoami', 'date'].includes(program)) return args.length === 0 ? auto() : unknown;
+  if (program === 'pwd') return args.length === 0 || args.length === 1 && /^-[LP]$/.test(args[0]) ? auto() : unknown;
+  if (['true', 'whoami', 'date'].includes(program)) return args.length === 0 ? auto() : unknown;
   if (program === 'echo') return auto();
   if (program === 'uname') return args.every(x => /^-[asnrvmpio]+$/.test(x)) ? auto() : unknown;
   if (program === 'ls' || program === 'du' || program === 'stat') {
     const paths = operands(program === 'ls' ? /^-[1aAlhRtrSdFp]+$/ : program === 'du' ? /^-[shca]+$/ : /^$/);
     return paths && (program !== 'stat' || paths.length) ? auto(paths.length ? paths : ['.']) : unknown;
+  }
+  if (program === 'uniq') {
+    const paths = operands(/^-[cdiu]+$/);
+    // uniq writes its second operand.
+    return paths && (paths.length === 1 || piped && paths.length === 0) ? auto(paths, 'contents') : unknown;
+  }
+  if (program === 'sed' && args[0] === '-n' && /^[0-9]+(?:,[0-9]+)?p$/.test(args[1] ?? '')) {
+    const paths = args.slice(2);
+    return allPaths(paths) || piped && paths.length === 0 ? auto(paths, 'contents') : unknown;
   }
   if (program === 'cat' || program === 'wc' || program === 'file') {
     const paths = operands(program === 'cat' ? /^-[nbAEsvT]+$/ : program === 'wc' ? /^-[lwcmL]+$/ : /^-b$/);

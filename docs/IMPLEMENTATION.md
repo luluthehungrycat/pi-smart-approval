@@ -25,7 +25,7 @@ PI_SMART_APPROVAL_TEST_PI_ROOT=/home/hermes/.pi/agent/install/releases/1.5.1/nod
 
 Tests use inert temporary fixtures and mocks. The live RPC and TUI harnesses use an inert marker and a scripted local model. No destructive tool payload was executed, no host Pi configuration was changed, no global installation was performed, no paid provider calls were made, and no API key was inspected or exposed. The stock T3 human UI flow was not run live; see COMPATIBILITY.md. Static TypeScript typechecking was not performed.
 
-The profile and shell update passed 86 unit and lifecycle tests, 20 live RPC checks, and 12 live TUI checks on Pi **1.10.0**. The live harnesses used a scripted local model and inert files in temporary workspaces.
+The profile and shell update passed 89 unit and lifecycle tests, 20 live RPC checks, and 14 live TUI checks on Pi **1.10.0**. The live harnesses used a scripted local model and inert files in temporary workspaces.
 
 ## Acceptance status
 

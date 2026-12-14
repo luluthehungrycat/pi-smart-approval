@@ -52,7 +52,7 @@ test('routine read-only shell commands inside the workspace are auto-allowed wit
 test('every stage of routine inspection is approved without a prompt', async t => {
   const h = setup(t);
   h.port.interactive = false;
-  for (const command of ['ls -la && pwd', 'ls | head -n 10', 'cat "fixture.txt"', 'grep -n "inert fixture" fixture.txt', 'rg -n inert fixture.txt', "find . -maxdepth 2 -name '*.txt'", 'ls -la || true', "grep -e 'rm -rf /' fixture.txt"]) {
+  for (const command of ['ls -la && pwd', 'ls | head -n 10', 'cat "fixture.txt"', 'grep -n "inert fixture" fixture.txt', 'rg -n inert fixture.txt', "find . -maxdepth 2 -name '*.txt'", 'ls -la || true', 'pwd -P', "sed -n '1,10p' fixture.txt", 'cat fixture.txt | uniq -c', "grep -e 'rm -rf /' fixture.txt"]) {
     assert.equal((await run(h, command)).allowed, true, command);
   }
   assert.equal(h.stats.prompts, 0);
@@ -129,6 +129,46 @@ test('limited YOLO skips optional review but preserves scope, explicit policy, a
   h.config.rules = [];
   h.config.smart = false;
   assert.equal((await run(h, 'mkdir docs')).code, 'INTERACTIVE_REQUIRED');
+});
+
+test('plain Git pushes always get fresh human review in YOLO', async t => {
+  const h = setup(t); h.config.profile = 'yolo';
+  h.port.select = async (_title, options) => { assert.deepEqual(options, [ACTIONS.once, ACTIONS.deny]); return ACTIONS.deny; };
+  for (const command of ['git push', 'git push -u origin topic', 'git -C . push origin topic', 'git push ssh://example.invalid/repo topic']) {
+    const e = evaluate(shell(command), h.config, h.env);
+    h.config.rules = [{ tool: 'bash', action: 'ALWAYS_ALLOW', key: e.ruleKey }];
+    assert.equal((await run(h, command)).code, 'USER_DENIED', command);
+  }
+  for (const command of ['git push -uf origin topic', 'git push --force-with-lease', 'git push origin +topic', 'git push --mirror']) {
+    assert.equal((await run(h, command)).code, 'SMART_DENY', command);
+  }
+});
+
+test('limited YOLO lets tool-only codemode wrappers reach the nested approval gate', async t => {
+  const h = setup(t); h.config.profile = 'yolo'; h.env.codemodeNested = true;
+  const parent = (code: string) => new Approver().decide({ tool: 'codemode', input: { code } }, h.env, () => h.config, false, h.port);
+  h.port.interactive = false;
+  assert.equal((await parent('return await tools.read({path: "fixture.txt"});')).allowed, true);
+  assert.equal((await parent('return await Promise.all([tools.bash({ command: "git push" }), tools.read({path: "fixture.txt"})]);')).allowed, true);
+  assert.equal((await run(h, 'git push')).code, 'INTERACTIVE_REQUIRED');
+  for (const code of ['return await models.classify({});', 'return await tools.read({path: await models.classify({})});', 'return await tools["read"]({path: "fixture.txt"});', 'return await tools.read({path: "fixture.txt"}); store("key", 1);']) {
+    assert.equal((await parent(code)).code, 'INTERACTIVE_REQUIRED', code);
+  }
+  h.env.codemodeNested = false;
+  assert.equal((await parent('return await tools.read({path: "fixture.txt"});')).code, 'INTERACTIVE_REQUIRED');
+});
+
+test('agent instruction files cannot get exact grants, even in YOLO', async t => {
+  const h = setup(t); h.config.profile = 'yolo';
+  writeFileSync(join(h.cwd, 'AGENTS.md'), 'Inert.');
+  symlinkSync('AGENTS.md', join(h.cwd, 'alias.md'));
+  h.port.select = async (_title, options) => { assert.deepEqual(options, [ACTIONS.once, ACTIONS.deny]); return ACTIONS.deny; };
+  for (const call of [{ tool: 'write', input: { path: 'CLAUDE.md', content: 'inert' } }, { tool: 'write', input: { path: 'alias.md', content: 'inert' } }, shell('touch AGENTS.md'), shell('cp -nT fixture.txt CLAUDE.md'), shell('cp fixture.txt CLAUDE.md')]) {
+    const e = evaluate(call, h.config, h.env);
+    h.config.rules = [{ tool: call.tool, action: 'ALWAYS_ALLOW', key: e.ruleKey }];
+    assert.equal((await new Approver().decide(call, h.env, () => h.config, false, h.port)).code, 'USER_DENIED');
+  }
+  assert.equal((await run(h, 'cat AGENTS.md')).allowed, true);
 });
 
 test('manual mode requires fresh review even with an exact allow rule', async t => {
@@ -418,7 +458,9 @@ test('auto-approve reviews bounded shell mutations, but skips deterministic allo
   h.port.review = async e => { effects.push(e.shell!.reviewEffect!); return { ...confidentReview, resources: [], observations: [] }; };
   h.port.advice = async () => { throw new Error('Legacy adviser must not be used'); };
   assert.equal((await run(h, 'grep inert fixture.txt')).code, 'AUTHORIZED');
-  assert.equal((await run(h, 'touch fixture.txt')).code, 'AUTHORIZED_AUTO_REVIEW');
+  const reviewed = await run(h, 'touch fixture.txt');
+  assert.equal(reviewed.code, 'AUTHORIZED_AUTO_REVIEW');
+  assert.equal(reviewed.modelApproval, 'Inert test advice');
   assert.equal((await run(h, 'mkdir docs')).code, 'AUTHORIZED_AUTO_REVIEW');
   assert.equal((await run(h, 'cp -nT fixture.txt backup.txt')).code, 'AUTHORIZED_AUTO_REVIEW');
   assert.deepEqual(effects, ['file-create-or-timestamp-update', 'directory-create', 'file-copy-no-overwrite']);
@@ -428,6 +470,8 @@ test('auto-approve reviews bounded shell mutations, but skips deterministic allo
 test('auto-approve sends uncertain, malformed, missing, and failed review to a person', async t => {
   const h = setup(t);
   h.config.profile = 'auto-approve'; h.config.analysis.enabled = true;
+  const titles: string[] = [];
+  h.port.select = async (title, options) => { titles.push(title); h.stats.prompts++; assert.deepEqual(options, [ACTIONS.once, ACTIONS.session, ACTIONS.always, ACTIONS.deny]); return ACTIONS.once; };
   for (const review of [
     async () => ({ ...confidentReview, confidence: 0.949 }), async () => ({ ...confidentReview, decision: 'SMART_DENY' }),
     async () => ({ decision: 'SMART_ALLOW', confidence: 1 }), async () => undefined, async () => { throw new Error('inert failure'); },
@@ -436,6 +480,9 @@ test('auto-approve sends uncertain, malformed, missing, and failed review to a p
     assert.equal((await run(h, 'mkdir docs')).code, 'AUTHORIZED_ONCE');
   }
   assert.equal(h.stats.prompts, 5);
+  assert.match(titles[0], /LLM review forwarded to you \(confidence below threshold\): Inert test advice/);
+  assert.match(titles[1], /LLM review forwarded to you: Inert test advice/);
+  assert.match(titles[2], /LLM review unavailable or inconclusive/);
 });
 
 test('auto-approve never calls a model to bypass strict policy or permit unchecked effects', async t => {

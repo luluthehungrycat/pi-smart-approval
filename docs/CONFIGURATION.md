@@ -69,6 +69,10 @@ For SMART_DENY, manual review must be enabled **before** any reusable session ap
 
 Limited `yolo` starts from the checked shell writes of `accept-edits-and-exec`. It skips optional LLM review and also allows shallow `ls` and `stat` outside the workspace. It does not extend automatic approval to recursive inspection or shell reads of out-of-workspace contents. Path checks, hard vetoes, protected configuration, explicit rules, `smart: false`, and headless behavior still apply. The local TUI asks for Yes each time the user enters the profile. It does not persist the choice.
 
+In Pi 1.10.0, limited YOLO can skip the outer prompt for a built-in Codemode script made only of literal `tools.read`, `tools.write`, `tools.edit`, or `tools.bash` calls. For example, `return await tools.read({path: "README.md"});` qualifies. `Promise.all` and `Promise.allSettled` can batch these calls. Each nested call still passes through policy. Arbitrary JavaScript, model calls, session storage calls, and other tool wrappers still need review.
+
+Ordinary `git push` requires a fresh yes. Recognized force and mirror pushes are denied by default. Writes to Pi settings, `AGENTS.md`, or `CLAUDE.md` cannot receive session or permanent approval.
+
 ## Roots and path handling
 
 CWD, `~/.agents/skills`, and `${getAgentDir()}/skills` are default writable. `readOnly` subtracts from those roots; it takes priority over `writable`/session additions. Roots and resources are canonicalized. Existing symlinks resolve through realpath; nonexistent suffixes use their existing ancestor. Dangling links, permission errors, `..` traversal spellings, file URLs, multiply-linked files and special files fail closed. Use an unambiguous absolute path instead of `..` or `file://`.

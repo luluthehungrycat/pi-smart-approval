@@ -43,6 +43,12 @@ export function stamp(path: string): string {
   }
   return hash(JSON.stringify(records));
 }
+export function protectedInstructions(path: string): boolean {
+  return /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i.test(path);
+}
+export function protectedMutation(path: string, env: Environment): boolean {
+  return protectedInstructions(path) || protectedPath(path, env);
+}
 export function protectedPath(path: string, env: Environment, includeExtension = true): boolean {
   if (includeExtension && inside(path, canonical(env.extensionDir, env))) return true;
   const agent = canonical(env.agentDir, env);
