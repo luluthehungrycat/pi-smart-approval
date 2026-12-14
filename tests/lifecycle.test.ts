@@ -6,8 +6,12 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { defaults } from '../src/config.ts';
 import { atomicJSON } from '../src/storage.ts';
-const piRoot = process.env.PI_SMART_APPROVAL_TEST_PI_ROOT;
-test('installed Pi loader + mocked lifecycle integration (no tool execution, model requests or host configuration writes)', { skip: !piRoot }, async t => {
+import { findPiRoot, LOADER } from './pi-root.ts';
+const found = findPiRoot();
+const skip = found.root || found.error ? false : `no installed Pi found (set PI_SMART_APPROVAL_TEST_PI_ROOT to the pi-coding-agent package containing ${LOADER})`;
+test('installed Pi loader + mocked lifecycle integration (no tool execution, model requests or host configuration writes)', { skip }, async t => {
+  if (found.error) assert.fail(found.error);
+  const piRoot = found.root!; t.diagnostic(`Pi package (${found.source}): ${piRoot}`);
   const root = mkdtempSync(join(tmpdir(), 'approval-lifecycle-')); const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = join(root, 'agent');
   t.after(() => { if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; rmSync(root, { recursive: true, force: true }); });
@@ -18,6 +22,8 @@ test('installed Pi loader + mocked lifecycle integration (no tool execution, mod
   const extension = result.extensions[0];
   assert.ok(extension.commands.has('pending-approvals')); assert.ok(extension.commands.has('smart-approval'));
   assert.ok(extension.flags.has('smart-approval-hard-override'));
+  const mode = extension.commands.get('smart-approval-mode');
+  assert.ok(mode);
   const notifications: string[] = []; let prompts = 0;
   const ctx: any = { cwd, mode: 'json', hasUI: false, sessionManager: { getSessionId: () => 'fixture-session' }, ui: { notify: (s: string) => notifications.push(s), setStatus: () => {}, select: async () => { prompts++; return 'Deny'; }, confirm: async () => false } };
   const emit = async (name: string, event: any = {}) => {
@@ -27,8 +33,62 @@ test('installed Pi loader + mocked lifecycle integration (no tool execution, mod
   assert.equal(await emit('tool_call', { toolName: 'read', toolCallId: '1', input: { path: 'README.md' } }), undefined);
   const blocked = await emit('tool_call', { toolName: 'write', toolCallId: '2', input: { path: '.pi/settings.json', content: '{}' } });
   assert.equal(blocked.block, true); assert.equal(JSON.parse(blocked.reason).code, 'INTERACTIVE_REQUIRED'); assert.equal(prompts, 0);
-  const nested = await emit('tool_call', { toolName: 'bash', toolCallId: 'parent/1', parentToolCallId: 'parent', input: { command: 'pwd' } }); assert.equal(nested.block, true);
-  const user = await emit('user_bash', { command: 'pwd', cwd }); assert.equal(user.result.exitCode, 1);
+  const nested = await emit('tool_call', { toolName: 'bash', toolCallId: 'parent/1', parentToolCallId: 'parent', input: { command: 'npm test' } }); assert.equal(nested.block, true);
+  const user = await emit('user_bash', { command: 'npm test', cwd }); assert.equal(user.result.exitCode, 1);
+  // Deterministic routine shell is allowed without a prompt, even headless.
+  assert.equal(await emit('tool_call', { toolName: 'bash', toolCallId: '3', input: { command: 'pwd' } }), undefined); assert.equal(prompts, 0);
+  // RPC clients (e.g. T3 Code) get tool dialogs; policy administration commands stay TUI-only.
+  ctx.mode = 'rpc'; ctx.hasUI = true; const seen: any[] = [];
+  ctx.ui.select = async (title: string, options: string[], opts: any) => { prompts++; seen.push({ title, options, timeout: opts?.timeout }); return 'Allow for session'; };
+  assert.equal(await emit('tool_call', { toolName: 'bash', toolCallId: '4', input: { command: 'npm test' } }), undefined);
+  assert.equal(await emit('tool_call', { toolName: 'bash', toolCallId: '5', input: { command: 'npm test' } }), undefined);
+  assert.equal(prompts, 1); assert.deepEqual(seen[0].options, ['Allow once', 'Allow for session', 'Always allow exact operation', 'Deny']); assert.equal(seen[0].timeout, 120000);
+  ctx.ui.select = async () => { prompts++; return 'Deny'; };
+  const altered = await emit('tool_call', { toolName: 'bash', toolCallId: '6', input: { command: 'npm test -- --watch=false' } });
+  assert.equal(JSON.parse(altered.reason).code, 'USER_DENIED'); assert.equal(prompts, 2);
+  await extension.commands.get('smart-approval').handler('', ctx); assert.equal(prompts, 2);
+  await mode.handler('read-only', ctx); // RPC cannot switch profiles.
+  let confirmations = 0;
+  let confirmChoice: string | undefined;
+  const confirmYolo = async (title: string, options: string[]) => {
+    confirmations++;
+    assert.match(title, /limited YOLO/);
+    assert.match(title, /writable-scope checks stay active/);
+    assert.deepEqual(options, ['No, keep current profile', 'Yes, enable limited YOLO']);
+    return confirmChoice;
+  };
+  ctx.ui.select = confirmYolo;
+  await mode.handler('yolo', ctx);
+  assert.equal(confirmations, 0);
+  const writeEvent = { toolName: 'write', input: { path: 'example.txt', content: 'fixture' } };
+  assert.equal(await emit('tool_call', writeEvent), undefined);
+  ctx.mode = 'tui';
+  let status = '';
+  ctx.ui.setStatus = (_key: string, value: string) => { status = value; };
+  ctx.ui.select = async (_title: string, choices: string[]) => { assert.ok(choices.includes('read-only')); return 'read-only'; };
+  await mode.handler('', ctx); assert.match(status, /read-only/);
+  assert.equal(JSON.parse((await emit('tool_call', writeEvent)).reason).code, 'VALIDATION_OR_POLICY_DENY');
+  await mode.handler('next', ctx); assert.match(status, /accept-edits$/);
+  assert.equal(await emit('tool_call', writeEvent), undefined);
+  await mode.handler('next', ctx); assert.match(status, /accept-edits-and-exec/);
+  assert.equal(await emit('tool_call', { toolName: 'bash', input: { command: 'mkdir fixture' } }), undefined);
+  await mode.handler('next', ctx); assert.match(status, /manual/);
+  ctx.ui.select = confirmYolo;
+  await mode.handler('yolo', ctx); assert.match(status, /manual/); // Cancel or timeout.
+  confirmChoice = 'No, keep current profile';
+  await mode.handler('yolo', ctx); assert.match(status, /manual/);
+  confirmChoice = 'Yes, enable limited YOLO';
+  await mode.handler('yolo', ctx); assert.match(status, /yolo.*limited/);
+  assert.equal(confirmations, 3);
+  ctx.ui.select = async (_title: string, actions: string[]) => {
+    assert.deepEqual(actions, ['Allow once', 'Deny']);
+    return 'Deny';
+  };
+  const protectedWrite = await emit('tool_call', { toolName: 'write', input: { path: '.pi/settings.json', content: '{}' } });
+  assert.equal(JSON.parse(protectedWrite.reason).code, 'USER_DENIED');
+  ctx.hasUI = false;
+  await mode.handler('manual', ctx); assert.match(status, /yolo/); // No UI, no switch.
+  ctx.hasUI = true;
   const policy = join(root, 'agent/smart-approval/config.json');
   const c = defaults(); c.smart = false; c.timeoutMs = 10; atomicJSON(policy, c);
   ctx.mode = 'tui'; ctx.hasUI = true; ctx.ui.select = async () => new Promise(() => {});
@@ -38,6 +98,7 @@ test('installed Pi loader + mocked lifecycle integration (no tool execution, mod
   await emit('session_shutdown', { reason: 'reload' });
   assert.equal(JSON.parse((await emit('tool_call', { toolName: 'read', input: { path: 'x' } })).reason).code, 'SECURITY_ENGINE_FAILURE');
   ctx.mode = 'json'; ctx.hasUI = false; await emit('session_start', { reason: 'reload' });
+  assert.match(status, /accept-edits$/);
   assert.equal(readdirSync(join(root, 'agent/smart-approval/pending')).length, 1);
   writeFileSync(policy, '{ malformed');
   assert.equal(JSON.parse((await emit('tool_call', { toolName: 'read', input: { path: 'x' } })).reason).code, 'SECURITY_ENGINE_FAILURE');

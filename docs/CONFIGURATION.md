@@ -15,6 +15,7 @@ All global fields are required when a file exists; unknown fields are rejected. 
 | `trustedAgents` | `{path: absolutePath, digest: SHA256_of_entire_file}` records; activation is separately session-only |
 | `analysis` | Optional chat analysis configuration |
 | `decisionModel` | Optional typed-classifier configuration; explicit provider/model required when enabled |
+| `shellModelAssist` | Optional boolean, absent/false by default. When true, `smart` is true, the call is reusable and in the deterministic shell `model` tier, and an enabled analysis or decision model returns `SMART_ALLOW` with confidence at least 0.95, the call may be authorized without a dialog. It cannot override vetoes, protected paths, scope checks, `ALWAYS_ASK`, or unattended denial. Existing configuration files remain valid without this field. |
 
 An analysis configuration contains `enabled`, `maxCalls` (integer 0–1000), `maxInputChars` (100–16000), `timeoutMs` (10–120000), and optional **paired** `provider` and `model` nonempty strings. Defaults: disabled, 10 calls per session, 4000 input characters and 10000 ms. LLM output limit is fixed at 256 tokens. Classifier state is small/fixed metadata; its protocol has no verified strict token ceiling. Provider availability/auth is resolved by Pi, not stored here. Use Pi's model configuration for compatible endpoints.
 
@@ -38,15 +39,39 @@ Order of rules does not confer priority. Deny wins over ask, which wins over all
 
 1. Unreliable validation, unsupported platform, multiply linked/special files, invalid configuration, engine/UI/storage failures: block, no approval fallback.
 2. Recognized HARD_DENY signatures: block unless explicitly acknowledged session override is active. Override maps to SMART_DENY, never to allow.
-3. Matching ALWAYS_DENY: block without review. Protected Pi mutation: fresh exact-operation manual approval, no reusable grants. (A deterministic hard or sensitive denial can be stricter; config is never auto-authorized.)
+3. Matching ALWAYS_DENY: block without review. The `read-only` session profile also blocks writes and operations with unverified effects. Protected Pi mutation: fresh exact-operation manual approval, no reusable grants. (A deterministic hard or sensitive denial can be stricter; config is never auto-authorized.)
 4. Matching ALWAYS_ASK requires fresh approval; it cannot be satisfied by session grants. Matching exact allow is considered only after invariant checks.
-5. Unknown effects (shell/custom tools) require fresh review or default denial, irrespective of ordinary permissions. Every opaque review explicitly includes possible configuration and outside writes.
+5. Opaque or unknown effects require fresh review or default denial. Opaque review includes possible configuration and outside writes.
 6. Writes outside authorized roots or under a read-only exclusion require fresh path-specific approval; tool allow rules cannot bypass this. An approved one-off operation is the explicit path authorization.
-7. Within authorized scope, exact manual allow may override a smart classification. Otherwise valid session grants apply only to nonopaque, nonprotected, in-scope, non-ALWAYS_ASK operations; grants include operation and filesystem/policy fingerprint.
-8. Deterministic safe file operations auto-allow when smart mode is enabled. Sensitive resources SMART_DENY by default.
-9. Optional model advice is display-only, never an authority. Unknown operations fall back to ask. Unattended operations needing review deny immediately.
+7. The `manual` profile requires fresh approval and ignores exact allow rules and grants. In other profiles, an exact manual allow can override smart classification within authorized scope. Otherwise valid session grants apply only to nonopaque, nonprotected, in-scope, non-ALWAYS_ASK operations; grants include operation and filesystem/policy fingerprint. Shell grants additionally bind the shell environment digest and are invalidated by effective policy changes or session restart/tree change.
+8. If smart mode is enabled, the active profile controls which verified operations auto-allow. Structured tools deny sensitive resources by default. Recognized shell reads of sensitive paths require fresh review.
+9. Model advice cannot grant permission except in the checked `auto-approve` tier or the scoped `shellModelAssist` tier. Unknown operations fall back to ask. Unattended operations needing review deny immediately.
+
+## Shell classification and grants
+
+The parser accepts literal words, single quotes, and double quotes without expansions or escapes. It accepts `|`, `&&`, `||`, and `;` only for automatic approval if every stage qualifies as read-only. Redirections, background execution, substitutions, globs, line breaks, and environment assignments do not qualify. Compound commands cannot receive reusable grants.
+
+The read-only tier covers `pwd`, `true`, `whoami`, argument-free `date`, `echo`, and restricted forms of `uname`, `ls`, `cat`, `head`, `tail`, `wc`, `stat`, `file`, `du`, `diff`, `grep`, `rg`, and `find`. Content readers require explicit, ordinary workspace files or input from a verified pipeline stage. Directory content searches do not qualify. `find` only lists names or metadata and accepts a limited set of predicates. It cannot run commands or delete files.
+
+If `shellModelAssist` is true, eligible standalone `grep` calls enter model review instead of the deterministic tier. Enabled model analysis must return `SMART_ALLOW` with confidence at least 0.95 or the call still needs human review. The model receives no paths, patterns, or other operands. Unattended sessions deny the model tier.
+
+Profiles are session-only. They are not fields in the global or project configuration file. The policy checks simple `touch`, `mkdir`, and `cp -nT` calls against writable scope and protected path rules. A copy needs an ordinary source file in the workspace and a destination that does not exist. `accept-edits-and-exec` allows these checked writes without a model.
+
+In `auto-approve`, the same checked writes need review. The extension requests an independent LLM response only if `smart` and `analysis.enabled` are true. It uses the configured model and the existing call budget and timeout. It sends fixed metadata about the checked operation, not the command text. A validated `SMART_ALLOW` at confidence 0.95 or higher can authorize the call after fresh policy and path checks. Other outputs, unavailability, and timeouts fall back to human review. Expired and unattended approvals remain denied. Opaque commands, protected or outside-scope writes, and manual ask or deny rules do not qualify.
+
+An unsafe inherited environment disables shell auto-allow and reuse: exported `BASH_FUNC_*`, `BASH_ENV`, `ENV`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `SHELLOPTS`, `BASHOPTS`, empty `PATH`, or relative, parent-traversing, or workspace `PATH` entries.
+
+Simple, non-vetoed shell commands can offer session or permanent exact grants unless the program is ungrantable (including shells, `eval`, `exec`, `env`, `sudo`, `xargs`, `nohup`, `timeout`, `ssh`, `curl`, and `wget`), an interpreter uses inline-code flags, or an argument names an outside, sensitive, or protected path. Session grants bind exact tool input, CWD, shell-environment digest, and effective policy; policy changes invalidate them and session restart/tree change clears them. The dialog states the reuse scope and that the shell is not sandboxed: a grant covers every direct and indirect effect of that exact command. Allow once creates no grant.
+
+Persistent shell `ALWAYS_ALLOW` rules use a rule key over the complete call, CWD, and shell-environment digest. This differs from the operation key shown for general identification; a plain bash operation key does not authorize a persistent shell allow. `ALWAYS_DENY` and `ALWAYS_ASK` may match either key. Saving a permanent rule requires a second select confirmation showing its tool, rule key, and scope. Cancel, timeout, or invalid reply saves nothing and blocks execution (`PERSIST_CANCELLED`, `PERSIST_CONFIRMATION_TIMEOUT`, or `INVALID_APPROVAL_REPLY`). Saving checks that global policy has not changed, appends the exact rule, then re-evaluates the call; it runs only if that rule now authorizes it.
 
 For SMART_DENY, manual review must be enabled **before** any reusable session approval is considered. SMART_DENY persistence is unavailable in the approval dialog. File hardlinks and technical failures cannot be manually excused.
+
+Limited `yolo` starts from the checked shell writes of `accept-edits-and-exec`. It skips optional LLM review and also allows shallow `ls` and `stat` outside the workspace. It does not extend automatic approval to recursive inspection or shell reads of out-of-workspace contents. Path checks, hard vetoes, protected configuration, explicit rules, `smart: false`, and headless behavior still apply. The local TUI asks for Yes each time the user enters the profile. It does not persist the choice.
+
+In Pi 1.10.0, limited YOLO can skip the outer prompt for a built-in Codemode script made only of literal `tools.read`, `tools.write`, `tools.edit`, or `tools.bash` calls. For example, `return await tools.read({path: "README.md"});` qualifies. `Promise.all` and `Promise.allSettled` can batch these calls. Each nested call still passes through policy. Arbitrary JavaScript, model calls, session storage calls, and other tool wrappers still need review.
+
+Ordinary `git push` requires a fresh yes. Recognized force and mirror pushes are denied by default. Writes to Pi settings, `AGENTS.md`, or `CLAUDE.md` cannot receive session or permanent approval.
 
 ## Roots and path handling
 

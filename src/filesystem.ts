@@ -43,8 +43,14 @@ export function stamp(path: string): string {
   }
   return hash(JSON.stringify(records));
 }
-export function protectedPath(path: string, env: Environment): boolean {
-  if (inside(path, canonical(env.extensionDir, env))) return true;
+export function protectedInstructions(path: string): boolean {
+  return /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i.test(path);
+}
+export function protectedMutation(path: string, env: Environment): boolean {
+  return protectedInstructions(path) || protectedPath(path, env);
+}
+export function protectedPath(path: string, env: Environment, includeExtension = true): boolean {
+  if (includeExtension && inside(path, canonical(env.extensionDir, env))) return true;
   const agent = canonical(env.agentDir, env);
   // Global skills are content, not Pi policy. Project .pi content stays protected.
   const skills = join(agent, 'skills');
@@ -56,7 +62,7 @@ export function protectedPath(path: string, env: Environment): boolean {
   return components.includes(env.configDir) || components.includes('.pi') || inside(path, agent);
 }
 export function sensitive(path: string): boolean {
-  return /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.env(?:\.[^/]*)?|auth\.json|credentials(?:\.json)?|id_rsa|id_ed25519)(?:\/|$)/i.test(path) || inside(path, '/proc') || inside(path, '/dev') || inside(path, '/sys');
+  return /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube|\.env(?:\.[^/]*)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|auth\.json|credentials(?:\.json)?|id_rsa|id_ed25519)(?:\/|$)/i.test(path) || inside(path, '/proc') || inside(path, '/dev') || inside(path, '/sys');
 }
 export function multipleLinks(path: string): boolean {
   try { const s = statSync(path); if (!s.isFile() && !s.isDirectory()) throw new Error('Special file'); return s.isFile() && s.nlink > 1; } catch (e: any) { if (e.code === 'ENOENT') return false; throw e; }
