@@ -18,7 +18,7 @@ These properties do **not** imply containment of a malicious tool or an approved
 
 ## What can bypass soft protection
 
-1. **Approved shell/custom tools.** They run with Pi's OS privileges and may write any accessible path, start background processes, transmit secrets, change policy, create hardlinks, or act remotely. Their effects are not observed or confined after approval. Opaque shell calls require fresh one-time review. A limited literal-only set of read-only shell commands can be automatically allowed; eligible grep/find calls require review unless the explicitly configured high-confidence shell model assistance applies. Simple, non-vetoed commands may receive exact grants. A human approving any such command approves its direct and indirect effects; the extension cannot enumerate or separately approve each effect.
+1. **Approved shell/custom tools.** They run with Pi's OS privileges and may write any accessible path, start background processes, transmit secrets, change policy, create hardlinks, or act remotely. Their effects are not observed or confined after approval. Opaque shell calls require fresh one-time review. The policy can auto-approve a limited set of shell commands, including chains where every stage passes a read-only check. Explicit content paths are checked before approval. The `accept-edits-and-exec` profile also allows a small set of path-checked mutations. These checks assume trusted shell settings, binaries, and `PATH` entries. Simple, non-vetoed commands may receive exact grants. A human approving any such command approves its direct and indirect effects; the extension cannot enumerate or separately approve each effect.
 2. **Other extensions and Pi internals.** Direct `fs`, `pi.exec`, startup hooks, credential/config persistence, package installation, model credential commands, or raw tool factory `.execute()` calls bypass model-tool events. Extension code is fully privileged. Built-in names can be overridden by another extension; assuming their structured effects then requires trusting that override.
 3. **Later handlers.** Pi lets a later `tool_call` handler mutate already-approved arguments without revalidation. Load-order advice is not a security guarantee. An earlier `user_bash` handler may also handle execution before this extension sees it.
 4. **Other processes/agents.** A delegate invocation is intercepted only as one opaque tool call. Its subprocesses, remote machine, or child Pi session do not inherit interception automatically. Install protection separately in each runtime and use OS isolation.
@@ -28,6 +28,10 @@ These properties do **not** imply containment of a malicious tool or an approved
 8. **Same-UID attackers.** No protection against a hostile user/process rewriting loaded code/state, racing storage operations, mount changes, ptrace, process environment changes, or tampering with the audit. Policy storage is private and atomic, not cryptographically protected or a cross-process lock.
 
 HARD_DENY uses narrowly recognized literal disk/root destruction signatures, not complete shell semantic analysis. Obfuscated variants can classify SMART_DENY/SMART_ASK instead, but are never auto-allowed. Do not interpret a missing hard-veto signature as proof of safety.
+
+## Model review
+
+`auto-approve` lets a model authorize a limited set of already-checked operations. Model confidence does not prove safety. The extension sends fixed effect metadata, checks the response format, and rechecks policy and paths before approval. The model cannot approve opaque execution, a protected write, or any operation that an explicit ask or deny rule covers. A missing or uncertain result requires human review.
 
 ## Stronger enforcement
 

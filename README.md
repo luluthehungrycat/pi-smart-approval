@@ -1,6 +1,6 @@
 # Pi Smart Approval
 
-A dependency-free TypeScript extension for **Pi on Linux / Node ≥22.19**. Live verification has run on Pi 1.6.0; see the compatibility verification boundary for its exact scope. Provides deterministic tool approval, soft filesystem write scopes, timed dialogs, pending-request review, explicit agent trust, and optional advisory models. No Pi core changes.
+A dependency-free TypeScript extension for **Pi on Linux / Node ≥22.19**. The latest live tests ran on Pi 1.10.0. See the compatibility notes for what they cover. Provides deterministic tool approval, soft filesystem write scopes, timed dialogs, pending-request review, explicit agent trust, and optional advisory models. No Pi core changes.
 
 **This is an advisory interception layer, NOT a sandbox or a complete security boundary.** It cannot constrain an approved subprocess, a hostile extension, a remote agent, or changes made after its hook returns. Read [SECURITY.md](SECURITY.md) before relying on it. This is an initial security foundation, not an independently audited security product.
 
@@ -22,12 +22,30 @@ Loading during a running session requires Pi's supported reload mechanism; simpl
 - Built-in `write`/`edit`: ordinary files under CWD are writable; outside writes ask.
 - Verified global skills directories `~/.agents/skills` and `${getAgentDir()}/skills` are additional default writable roots. Discovery and write permission are independent.
 - Protected Pi state and this extension's source always require fresh manual approval for mutations.
-- Shell classification uses a conservative literal-only tokenizer. A small read-only command set can be automatically allowed within the workspace; eligible `grep`/`find` calls still require human review unless explicitly enabled model assistance returns a very high-confidence allow. Other simple, non-vetoed commands may offer exact session or persistent grants. Complex syntax, vetoed commands, unsafe inherited shell environments, and commands with unsafe paths remain opaque and receive fresh one-time review only. These decisions are advisory; approved shell commands are not sandboxed.
+- Routine shell inspection runs without a dialog. Examples include `ls -la && pwd`, `ls | head -n 10`, `cat "README.md"`, `grep -n TODO README.md`, and `find . -name '*.ts'`. Each stage must pass the same safety checks. Sensitive reads such as `cat .env` and `cat ~/.ssh/id_ed25519` never qualify for automatic approval.
+- Git operations, recursive content searches, arbitrary scripts, and shell commands with expansions or redirections still need review or are denied. Git inspection can run helpers set by repository configuration. Other simple commands can offer exact approval for the session or a permanent rule. Approved commands are not sandboxed.
 - `SMART_DENY` is blocked unless `reviewDeny` is enabled. `HARD_DENY` is a separate veto for narrowly recognized host-volume destruction signatures.
 - Approval dialogs work in Pi's native TUI and RPC mode when the client can answer extension UI requests. Set `PI_SMART_APPROVAL_RPC_DIALOGS=false` to disable RPC dialogs; print/JSON modes and any nonempty `CI` deny calls needing human input. Policy administration commands remain local-TUI-only.
-- `smart: false` disables automatic smart allows, **not enforcement**. There is no general YOLO switch.
+- `smart: false` disables automatic smart allows, **not enforcement**.
 
 ## Commands
+
+### `/smart-approval-mode`
+
+Open the profile picker in the TUI, run `/smart-approval-mode next` to cycle, or pass a profile name. The footer shows the selected profile. It resets to `accept-edits` when Pi starts or replaces the session, including `/reload`.
+
+| Profile | Behavior |
+|---|---|
+| `read-only` | Allow verified reads under the usual policy. Block writes and commands with unverified effects. |
+| `accept-edits` (default) | Auto-approve eligible reads and structured `write`/`edit` calls. Review Bash mutations. |
+| `accept-edits-and-exec` | Also auto-approve checked `mkdir`, `touch`, and non-overwriting `cp -nT` calls. Build scripts and arbitrary Bash still need review. |
+| `manual` | Require fresh approval for each eligible call. Ignore saved allows and do not offer reuse. Default denials still apply. |
+| `auto-approve` | Use deterministic approval first. Send eligible shell mutations to a separate LLM call when `analysis.enabled` is true. Ask a person if review does not authorize the call. |
+| `yolo` (limited) | Skip optional LLM review. Auto-approve checked shell writes and allow shallow `ls` and `stat` outside the workspace. Keep explicit rules, sensitive-path checks, protected configuration, writable scope, and the hard veto. |
+
+To enable limited YOLO, run `/smart-approval-mode yolo` in the local TUI. Read the warning and select `Yes, enable limited YOLO`. The default answer is No. The extension exposes no agent tool or RPC command to switch profiles. Run `/smart-approval-mode accept-edits` to return to the default profile.
+
+Profiles cannot override vetoes, protected Pi writes, writable scope, or manual ask and deny rules. `smart: false` still disables smart auto-approval. The hard override only lifts the hard veto. There is no in-session Off setting. To run vanilla Pi without changing saved settings, start a separate process with `pi --no-extensions`. This disables all extensions for that process.
 
 ### `/smart-approval`
 
@@ -80,9 +98,11 @@ Pi's supported extension flag API provides `--smart-approval-hard-override --sma
 
 ### Optional models
 
-Disabled by default. `analysis.enabled: true` uses the invoking session's current model; configure both `provider` and `model` to select a dedicated one. `decisionModel.enabled` requires an explicit provider/model pair referring to a Pi **classifier** model. Decision model runs first; only low-confidence/unavailable answers escalate to the optional LLM.
+Disabled by default. Set `analysis.enabled: true` in `/smart-approval` to use the current model in a separate call. Set both `analysis.provider` and `analysis.model` to use a dedicated model. Then select `/smart-approval-mode auto-approve` for the session. This profile uses the LLM, not `decisionModel`. Other profiles can still use the optional classifier before the LLM for advice.
 
-Calls use supported `ctx.modelRegistry.complete()` / `classify()` APIs with separate context. No conversation messages, raw arguments, operands, patterns, paths, or source contents are sent. Shell model input includes the eligible program, validated flag words, tier, and workspace-scope boolean, together with sanitized tool category, deterministic reason, opacity/outside-scope status, and resource count. This deliberately sacrifices classification precision for privacy. Output is strictly validated and cannot override deterministic vetoes. Only the explicit `shellModelAssist` option can let a sufficiently confident model allow an eligible shell model-tier call; otherwise advice is display-only. Failures leave the human approval requirement unchanged.
+Calls use supported `ctx.modelRegistry.complete()` / `classify()` APIs with separate context. No conversation messages, raw arguments, operands, patterns, paths, or source contents are sent. The LLM receives the checked effect and limited operation metadata. It receives no paths, contents, search terms, or conversation history. This deliberately sacrifices classification precision for privacy. Output is strictly validated and cannot override deterministic vetoes. If `shellModelAssist` is enabled, eligible standalone `grep` calls go to optional model review instead of the default deterministic allow. A model can authorize only this tier and only at high confidence. Otherwise it gives advice only. Failures leave the human approval requirement unchanged.
+
+`auto-approve` can review checked `mkdir`, `touch`, and `cp -nT SOURCE DESTINATION` calls. Optional standalone `grep` model review also qualifies when `shellModelAssist` is on. A validated `SMART_ALLOW` must report confidence of at least 0.95. All other replies and failures leave human review in place. The extension rechecks policy and paths after the model returns. Protected writes, explicit ask or deny rules, unverified programs, and calls that fail scope checks never get model approval.
 
 Per-layer call budgets, bounded inputs, 256 output-token LLM limits, timeouts, and an in-memory safe-advice cache constrain usage. `/smart-approval` shows calls, returned tokens, provider-reported catalog cost, and failures. No dollar-accurate spending cap or guaranteed classifier token cap is claimed. Unreported costs/aborted requests may still be billable. No paid calls were made during development.
 
@@ -121,7 +141,7 @@ Tests execute no destructive payloads and no paid model requests. Shell attacks 
 
 ## Troubleshooting
 
-- **Too many shell prompts:** commands outside the narrow deterministic routine list remain reviewable or opaque. Use structured file tools or OS isolation for less restrictive subprocess workflows. Do not replace the opaque-effects guard with a command-name allowlist.
+- **Too many shell prompts:** check the profile in the footer and the global `smart` setting. An unsafe shell environment or workspace entry on `PATH` stops shell auto-approval. For searches, pass explicit ordinary files to `grep` or `rg`; recursive searches can read secrets. Use structured tools for edits.
 - **`SECURITY_ENGINE_FAILURE`:** check schema/version, private storage permissions, changed agent files, and diagnostic command. No raw exceptions/arguments are logged.
 - **`REVALIDATION_FAILED`:** file, symlink, policy, trust, or session state changed during review. Reconsider and reissue.
 - **No RPC prompt:** check that the client supports extension UI requests and that `PI_SMART_APPROVAL_RPC_DIALOGS` is not `false`; any nonempty `CI` still disables dialogs, including `CI=false`. Calls needing approval then deny rather than wait.

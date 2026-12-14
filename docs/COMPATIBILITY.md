@@ -2,7 +2,7 @@
 
 ## Evidence inspected locally
 
-Initial API investigation used `@earendil-works/pi-coding-agent` **1.5.1**, Node **22.23.2**. Live end-to-end verification has since run against installed Pi **1.6.0**. No Pi core modifications.
+Initial API investigation used `@earendil-works/pi-coding-agent` **1.5.1**, Node **22.23.2**. Live end-to-end verification has since run against installed Pi **1.6.0** and **1.10.0**. No Pi core modifications.
 
 Read installed README; extension, model, skills, security and containerization docs; extension examples (`permission-gate`, `protected-paths`, `timed-confirm`, `structured-output`, `jev-router`, subagent agent discovery); and relevant compiled source/types:
 
@@ -57,17 +57,17 @@ LiquidAI/d1 availability/interface/suitability was **not verified** and no d1-sp
 
 `npm run e2e:rpc` runs a real `pi --mode rpc` process with a temporary `PI_CODING_AGENT_DIR`, an in-process scripted OpenAI-compatible model on `127.0.0.1`, and inert `touch` markers to demonstrate whether a tool ran. Its replies mimic T3 Code's adapter. Setting `T3_BRIDGE` to the path of T3's `pi-t3-mcp-extension.ts` also loads the real bridge extension.
 
-`npm run e2e:tui` runs the real Pi TUI in a pseudo-terminal and drives the approval interaction with arrow/enter keystrokes. Both live harnesses were run against Pi **1.6.0**.
+`npm run e2e:tui` runs Pi's TUI in a pseudo-terminal. It tests approvals, profile selection, and a separate LLM review with a scripted local model. On Pi **1.10.0**, the RPC harness passed 20 checks and the TUI harness passed 12 checks.
 
 Live verification did **not** include a stock T3 Code Full access thread with a human answering in T3's UI: the extension is not installed in the host Pi. T3 behavior was checked against its shipped adapter and bridge extension source, plus protocol emulation. Stock T3 launches Pi with `--mode rpc` and injects its bridge extension. In Full access (`T3_PI_RUNTIME_MODE=full-access`), the bridge does not prompt, leaving this extension's select as the sole prompt; T3 renders it as a single-select user-input question and returns the answer string. In approval-required/auto modes, the bridge confirm appears as a second prompt. Use Full access with this extension to avoid that double prompt. A reply not among the offered option strings is rejected as `INVALID_APPROVAL_REPLY`.
 
 Approval outcomes include `INVALID_APPROVAL_REPLY` for unknown answers, `APPROVAL_CANCELLED` for cancellation before expiry, `APPROVAL_TIMEOUT` for no answer by deadline (metadata-only pending record; late replies are ignored), `APPROVAL_UI_FAILURE` for UI errors, `ABORTED` for cancellation by the caller, and `REVALIDATION_FAILED` if policy/path/shell environment changes during review. Persistent confirmation can return `PERSIST_CANCELLED` or `PERSIST_CONFIRMATION_TIMEOUT`. Audit records include `code`; successful examples include `AUTHORIZED`, `AUTHORIZED_ONCE`, `AUTHORIZED_SESSION`, `AUTHORIZED_SESSION_GRANT`, `AUTHORIZED_PERSISTENT`, and `AUTHORIZED_MODEL_ASSIST`.
 
-These harnesses establish extension behavior at the tested Pi 1.6.0 interfaces; they do not establish complete OS containment, paid-provider compatibility, or stock T3 human UI acceptance. Pi `shellCommandPrefix` settings and other extensions' bash spawn hooks are invisible to this extension. Approval is advisory interception, not sandboxing, and time-of-check/time-of-use races remain as described in [SECURITY.md](../SECURITY.md).
+These harnesses establish extension behavior at the tested Pi interfaces; they do not establish complete OS containment, paid-provider compatibility, or stock T3 human UI acceptance. Pi `shellCommandPrefix` settings and other extensions' bash spawn hooks are invisible to this extension. Approval is advisory interception, not sandboxing, and time-of-check/time-of-use races remain as described in [SECURITY.md](../SECURITY.md).
 
 ## Intentional restrictions / incomplete acceptance items
 
-- Complex shell commands and arbitrary custom tools remain opaque and fresh-review-only. Literal shell parsing supports a narrow deterministic read-only tier and a restricted grep/find model tier; it is not a sandbox or proof against indirect effects.
+- Complex shell commands and arbitrary custom tools remain opaque and fresh-review-only. The shell parser recognizes a limited set of read-only commands and chains. An optional model can review eligible standalone `grep` commands. Only checked shell mutations are eligible for automatic approval, even in `accept-edits-and-exec`. The parser does not constrain indirect effects.
 - Models advise the human except for the explicitly enabled, confidence-gated `shellModelAssist` path within that restricted shell model tier.
 - Advanced settings use a validated JSON editor, not dedicated rule/model/budget widgets. There is no configurable dollar-exact cost ceiling or paid-model benchmark.
 - Pending review stores only metadata; full original arguments and automatic supersession detection are unavailable. Review never grants future permission; reissue is explicit.

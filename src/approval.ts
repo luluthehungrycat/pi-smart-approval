@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { evaluate } from './policy.ts';
-import { bounded, DeadlineExpired } from './analysis.ts';
+import { bounded, DeadlineExpired, validateAdvisory } from './analysis.ts';
 import type { Call, Config, Environment, Evaluation, Advisory, Pending } from './types.ts';
 export interface ApprovalPort {
   interactive: boolean; session: string; signal?: AbortSignal;
@@ -9,6 +9,7 @@ export interface ApprovalPort {
   pending(record: Pending): void;
   persist(tool: string, key: string): Promise<void>;
   advice?(evaluation: Evaluation, config: Config): Promise<Advisory | undefined>;
+  review?(evaluation: Evaluation, config: Config): Promise<Advisory | undefined>;
 }
 export interface Outcome { allowed: boolean; evaluation: Evaluation; code: string; action?: string }
 export const ACTIONS = { once: 'Allow once', session: 'Allow for session', always: 'Always allow exact operation', deny: 'Deny' } as const;
@@ -31,16 +32,27 @@ export class Approver {
     if (e.decision === 'SMART_DENY' && !config.reviewDeny) return deny('SMART_DENY');
     if (!port.interactive && e.decision !== 'SMART_ALLOW') return deny('INTERACTIVE_REQUIRED');
     // Shell reuse additionally requires a parsed simple command and no veto signature.
-    const reusable = !e.opaque && !e.protected && !e.outside && e.reason !== 'Manual ALWAYS_ASK' && (call.tool !== 'bash' || (e.shell?.grantable === true && e.decision === 'SMART_ASK'));
+    const reusable = config.profile !== 'manual' && !e.opaque && !e.protected && !e.outside && e.reason !== 'Manual ALWAYS_ASK' && (call.tool !== 'bash' || (e.shell?.grantable === true && e.decision === 'SMART_ASK'));
     const grantKey = e.key + e.fingerprint;
     let allowed = e.decision === 'SMART_ALLOW' || (reusable && this.grants.has(grantKey));
     let code = e.decision === 'SMART_ALLOW' ? 'AUTHORIZED' : 'AUTHORIZED_SESSION_GRANT';
     let action: string | undefined;
-    // Model assessment may only allow inside the deterministic 'model' shell tier, never past a veto.
+    // The automatic reviewer is only called on a deterministically bounded effect. All other
+    // calls either passed deterministic policy or go straight to human review/default denial.
     let advice: Advisory | undefined;
-    // Model failure is treated as no advice: the human prompt still applies.
-    if (!allowed) { try { advice = await port.advice?.(e, config); } catch { advice = undefined; } }
-    if (!allowed && config.smart && config.shellModelAssist === true && reusable && e.shell?.tier === 'model' && e.decision === 'SMART_ASK' && advice?.decision === 'SMART_ALLOW' && advice.confidence >= 0.95) { allowed = true; code = 'AUTHORIZED_MODEL_ASSIST'; }
+    const modelTier = !allowed && config.smart && reusable && e.shell?.tier === 'model' && e.decision === 'SMART_ASK';
+    if (!allowed && config.profile === 'auto-approve') {
+      if (modelTier && e.shell?.reviewEffect && config.analysis.enabled) {
+        try {
+          const answer = await port.review?.(e, config);
+          if (answer !== undefined) advice = validateAdvisory(answer);
+        } catch { /* Missing or invalid review falls back to human approval. */ }
+        if (advice?.decision === 'SMART_ALLOW' && advice.confidence >= 0.95) { allowed = true; code = 'AUTHORIZED_AUTO_REVIEW'; }
+      }
+    } else if (!allowed && config.profile !== 'yolo') {
+      try { advice = await port.advice?.(e, config); } catch { /* Human approval still applies. */ }
+      if (modelTier && config.shellModelAssist === true && advice?.decision === 'SMART_ALLOW' && advice.confidence >= 0.95) { allowed = true; code = 'AUTHORIZED_MODEL_ASSIST'; }
+    }
     if (!allowed) {
       const actions: string[] = [ACTIONS.once];
       if (reusable) actions.push(ACTIONS.session);

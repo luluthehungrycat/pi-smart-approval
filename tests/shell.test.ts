@@ -4,13 +4,13 @@ import { analyzeShell } from '../src/shell.ts';
 
 test('recognizes the narrow routine allowlist', () => {
   const cases: Array<[string, string, string[]]> = [
-    ['pwd', 'auto', []], ['ls -la src', 'auto', ['src']], ['ls', 'auto', []],
+    ['pwd', 'auto', []], ['ls -la src', 'auto', ['src']], ['ls', 'auto', ['.']],
     ['cat README.md', 'auto', ['README.md']], ['head -n 20 a.txt', 'auto', ['a.txt']],
     ['tail -5 a.txt', 'auto', ['a.txt']], ['wc -l a b', 'auto', ['a', 'b']],
-    ["echo 'a;b' c", 'auto', []], ['grep -rn TODO src', 'model', ['src']],
-    ['grep -e -x src', 'model', ['src']], ["find src -name '*.ts' -type f", 'model', ['src']],
+    ["echo 'a;b' c", 'auto', []], ['grep -n TODO src', 'auto', ['src']],
+    ['grep -e -x src', 'auto', ['src']], ["find src -name '*.ts' -type f", 'auto', ['src']],
     ['diff -u a b', 'auto', ['a', 'b']], ['uname -a', 'auto', []],
-    ['ls\t-la', 'auto', []],
+    ['ls\t-la', 'auto', ['.']],
   ];
   for (const [command, routine, paths] of cases) {
     const result = analyzeShell(command);
@@ -24,7 +24,7 @@ test('recognizes the narrow routine allowlist', () => {
 test('keeps literal simple commands outside routine grammars', () => {
   for (const command of [
     'git status', 'npm test', 'rm a', 'tail -f log', 'cat', 'cat -', 'grep TODO',
-    'find . -delete', 'date -s x', 'pwd -P', 'ls --color', 'head -n x a',
+    'find . -delete', 'grep -rn TODO src', 'diff -r a b', 'date -s x', 'pwd -P', 'ls --color', 'head -n x a',
   ]) {
     const result = analyzeShell(command);
     assert.equal(result.simple, true, command);
@@ -42,7 +42,7 @@ test('rejects shell syntax, ambiguous characters, and invalid program names', ()
   const commands = [
     'ls; rm x', 'ls && x', 'ls | sh', 'ls > f', 'cat < f', 'echo $(x)', 'echo `x`',
     'echo $HOME', 'ls *', 'ls ~', 'ls ~/x', 'A=1 ls', "'ls'", '/bin/ls', 'LS',
-    'echo "x"', 'echo \\x', 'ls\nrm x', 'ls -la', 'ls‮', "echo 'unterminated", "''", '',
+    'echo "$HOME"', 'echo \\x', 'ls\nrm x', 'ls -la', 'ls‮', "echo 'unterminated", "''", '',
     'x'.repeat(2001), 'ls {a,b}', 'ls a#b', 'ls !x',
   ];
   for (const command of commands) {

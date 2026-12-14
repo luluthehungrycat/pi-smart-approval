@@ -6,7 +6,8 @@
 - Pure deterministic policy evaluation, exact operation keys, independent scope checks, protected configuration handling, and hard-deny override acknowledgment.
 - Canonical existing/nonexistent path handling, symlink checks, hardlink/special-file rejection, effective-scope fingerprints, and post-review revalidation.
 - Timed TUI/RPC approvals, session grants, separately confirmed exact persistent rules, session writable additions, and restriction-only project policy.
-- Conservative literal shell classification with deterministic read-only auto-allow, restricted grep/find model eligibility, exact shell grant binding, and optional confidence-gated `shellModelAssist`.
+- Deterministic approval for checked read-only shell stages and exact shell grants for eligible operations. `shellModelAssist` remains optional for eligible standalone `grep` commands.
+- Six session profiles selectable in the TUI with `/smart-approval-mode`, including opt-in LLM review and confirmed limited YOLO.
 - Private atomic state, bounded argument-free audit, persistent pending metadata, and `/pending-approvals` with no execution/replay capability.
 - Explicit whole-file-hash agent trust, conservative frontmatter translation, revocation and per-session activation.
 - Optional separate LLM/classifier adapters, structured output validation, call budgets, safe-advice cache, timeout handling, and usage reporting. Advice has no authorization authority.
@@ -24,6 +25,8 @@ PI_SMART_APPROVAL_TEST_PI_ROOT=/home/hermes/.pi/agent/install/releases/1.5.1/nod
 
 Tests use inert temporary fixtures and mocks. The live RPC and TUI harnesses use an inert marker and a scripted local model. No destructive tool payload was executed, no host Pi configuration was changed, no global installation was performed, no paid provider calls were made, and no API key was inspected or exposed. The stock T3 human UI flow was not run live; see COMPATIBILITY.md. Static TypeScript typechecking was not performed.
 
+The profile and shell update passed 86 unit and lifecycle tests, 20 live RPC checks, and 12 live TUI checks on Pi **1.10.0**. The live harnesses used a scripted local model and inert files in temporary workspaces.
+
 ## Acceptance status
 
-This is a functional, tested **conservative foundation**, not a claim that every product acceptance criterion is fully met. The strongest unresolved requirement is complete configuration/filesystem mediation after arbitrary-code approval; Pi's public interception APIs cannot enforce it. A narrow literal shell tier may auto-allow selected read-only commands; eligible grep/find may use optional confidence-gated model assistance. Other shell/custom effects require fresh review or denial. Full agent-dialect interoperability, automatic delegate policy propagation, detailed pending arguments/supersession tracking, dedicated settings widgets, live model/provider benchmarking, OS sandbox integration, and non-Linux support remain limited or unimplemented. See COMPATIBILITY.md and SECURITY.md before deployment.
+This is a functional, tested **conservative foundation**, not a claim that every product acceptance criterion is fully met. The strongest unresolved requirement is complete configuration/filesystem mediation after arbitrary-code approval; Pi's public interception APIs cannot enforce it. The shell policy can auto-approve checked read-only commands. In `accept-edits-and-exec`, it can also auto-approve checked `mkdir`, `touch`, and `cp -nT` calls. Git operations and arbitrary scripts still need review or an exact rule. Full agent-dialect interoperability, automatic delegate policy propagation, detailed pending arguments/supersession tracking, dedicated settings widgets, live model/provider benchmarking, OS sandbox integration, and non-Linux support remain limited or unimplemented. See COMPATIBILITY.md and SECURITY.md before deployment.
